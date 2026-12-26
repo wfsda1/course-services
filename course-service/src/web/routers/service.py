@@ -1,8 +1,8 @@
 from fastapi import APIRouter
 
 from src.core.services import get_service_info
+from src.web.dto.outputs import ServiceInfoDto
 from src.web.lifespans import lifespan_service_router
-from src.web.schemas import ServiceInfo
 
 service_router = APIRouter(
     prefix="/service",
@@ -14,8 +14,8 @@ service_router = APIRouter(
 @service_router.get(
     "",
     description="Service info route",
-    response_model=ServiceInfo,
+    response_model=ServiceInfoDto,
     status_code=200,
 )
-def info() -> ServiceInfo:
+def info() -> ServiceInfoDto:
     return get_service_info()

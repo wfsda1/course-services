@@ -1,23 +1,20 @@
-import pytest
 from fastapi.testclient import TestClient
 
 
-@pytest.mark.parametrize(
-    "url_path,status,response_json",
-    (
-        ("/", 404, {"detail": "Not Found"}),
-        ("/service", 200, {"healthy": True}),
-    ),
-)
-def test_get(
-    app_client: TestClient,
-    url_path: str,
-    status: int,
-    response_json: dict[str, object],
-) -> None:
-    response = app_client.get(url_path)
-    assert response.status_code == status
-    assert response.json() == response_json
+def test_service_info(app_client: TestClient) -> None:
+    response = app_client.get("/service")
+    assert response.status_code == 200
+    assert response.json() == {"healthy": True}
+    assert "X-Request-ID" in response.headers
+
+
+def test_not_found_error_format(app_client: TestClient) -> None:
+    response = app_client.get("/")
+    assert response.status_code == 404
+    data = response.json()
+    assert data["error"]["status"] == 404
+    assert data["error"]["path"] == "/"
+    assert "request_id" in data["error"]
 
 
 def test_get_openapi(app_client: TestClient) -> None:

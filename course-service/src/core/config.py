@@ -11,9 +11,16 @@ class AppSettings(BaseSettings):
     version: str = "0.1.0"
 
 
+class ExternalCheckerSettings(BaseSettings):
+    timeout_seconds: float = 2.0
+    max_concurrency: int = 2
+    simulated_delay_seconds: float = 0.05
+
+
 @final
 class Settings(BaseSettings):
     app: AppSettings = AppSettings()
+    checker: ExternalCheckerSettings = ExternalCheckerSettings()
     model_config = SettingsConfigDict(
         extra="allow",
         env_file=".env",
