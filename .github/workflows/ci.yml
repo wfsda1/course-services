@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: course-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
+      - run: uv sync --frozen
+      - run: uv run ruff check ./src ./tests --config pyproject.toml
+      - run: uv run black --check ./src ./tests
+      - run: uv run isort --check ./src ./tests
+      - run: uv run mypy ./src --config-file pyproject.toml
+      - run: uv run pylint ./src --rcfile pyproject.toml
+
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: course-service
+    env:
+      WEBHOOK__SECRET: ci-test-webhook-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
+      - run: uv sync --frozen
+      - run: uv run pytest -v --cov=src --cov-fail-under=75
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    env:
+      POSTGRES_PASSWORD: ci-postgres-password
+      WEBHOOK__SECRET: ci-test-webhook-secret
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build course-service image
+        run: docker build -t course-service/likhachev:20261219 ./course-service
+      - name: Verify non-root container user
+        run: |
+          uid=$(docker run --rm --entrypoint id course-service/likhachev:20261219 -u)
+          test "$uid" != "0"
+      - name: Run docker compose e2e smoke test
+        run: |
+          docker compose up -d
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/service | grep -q '"healthy":true'; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker compose logs
+            exit 1
+          fi
+          docker compose ps --status running --services | grep -qx worker
+          body=$(curl -sS -w "\n%{http_code}" http://127.0.0.1:8000/api/v1/courses)
+          code=$(echo "$body" | tail -n1)
+          test "$code" = "401"
+          echo "$body" | grep -q '"TOKEN_MISSING"'
+      - name: Tear down docker compose
+        if: always()
+        run: docker compose down -v

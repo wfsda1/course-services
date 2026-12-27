@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="620" viewBox="0 0 980 620">
+  <style>
+    text { font-family: Arial, Helvetica, sans-serif; font-size: 12px; fill: #222222; }
+    .hdr { font-weight: bold; font-size: 13px; }
+    .box { fill: #ffffff; stroke: #666666; stroke-width: 1.2; }
+    .hdr-bg { fill: #f2f2f2; stroke: #666666; stroke-width: 1.2; }
+    .rel { stroke: #444444; stroke-width: 1.2; fill: none; }
+    .lbl { font-size: 11px; fill: #444444; }
+  </style>
+  <rect width="980" height="620" fill="#ffffff"/>
+
+  <g transform="translate(30,30)">
+    <rect class="box" width="210" height="190"/>
+    <rect class="hdr-bg" width="210" height="28"/>
+    <text class="hdr" x="10" y="19">courses</text>
+    <text x="10" y="46">PK  id : uuid</text>
+    <text x="10" y="64">    title : varchar(256)</text>
+    <text x="10" y="82">    description : text</text>
+    <text x="10" y="100">    professor_id : int</text>
+    <text x="10" y="118">    status : varchar(32)</text>
+    <text x="10" y="136">    version : int</text>
+    <text x="10" y="154">    created_at : timestamp</text>
+    <text x="10" y="172">    updated_at : timestamp</text>
+  </g>
+
+  <g transform="translate(30,290)">
+    <rect class="box" width="210" height="100"/>
+    <rect class="hdr-bg" width="210" height="28"/>
+    <text class="hdr" x="10" y="19">course_students</text>
+    <text x="10" y="46">PK,FK course_id : uuid</text>
+    <text x="10" y="64">PK    student_id : int</text>
+    <text x="10" y="82">      enrolled_at : timestamp</text>
+  </g>
+
+  <g transform="translate(320,30)">
+    <rect class="box" width="220" height="190"/>
+    <rect class="hdr-bg" width="220" height="28"/>
+    <text class="hdr" x="10" y="19">assignments</text>
+    <text x="10" y="46">PK  id : uuid</text>
+    <text x="10" y="64">FK  course_id : uuid</text>
+    <text x="10" y="82">    title : varchar(256)</text>
+    <text x="10" y="100">    description : text</text>
+    <text x="10" y="118">    max_attempts : int</text>
+    <text x="10" y="136">    deadline : timestamp</text>
+    <text x="10" y="154">    created_at : timestamp</text>
+    <text x="10" y="172">    updated_at : timestamp</text>
+  </g>
+
+  <g transform="translate(620,30)">
+    <rect class="box" width="230" height="208"/>
+    <rect class="hdr-bg" width="230" height="28"/>
+    <text class="hdr" x="10" y="19">submissions</text>
+    <text x="10" y="46">PK  id : uuid</text>
+    <text x="10" y="64">FK  assignment_id : uuid</text>
+    <text x="10" y="82">    student_id : int</text>
+    <text x="10" y="100">    repository_url : varchar(512)</text>
+    <text x="10" y="118">    status : varchar(32)</text>
+    <text x="10" y="136">    attempt : int</text>
+    <text x="10" y="154">    auto_score : float</text>
+    <text x="10" y="172">    created_at : timestamp</text>
+    <text x="10" y="190">    updated_at : timestamp</text>
+  </g>
+
+  <g transform="translate(620,300)">
+    <rect class="box" width="230" height="172"/>
+    <rect class="hdr-bg" width="230" height="28"/>
+    <text class="hdr" x="10" y="19">reviews</text>
+    <text x="10" y="46">PK    id : uuid</text>
+    <text x="10" y="64">FK,UK submission_id : uuid</text>
+    <text x="10" y="82">      professor_id : int</text>
+    <text x="10" y="100">      score : int</text>
+    <text x="10" y="118">      comment : text</text>
+    <text x="10" y="136">      created_at : timestamp</text>
+    <text x="10" y="154">      updated_at : timestamp</text>
+  </g>
+
+  <g transform="translate(30,450)">
+    <rect class="box" width="240" height="136"/>
+    <rect class="hdr-bg" width="240" height="28"/>
+    <text class="hdr" x="10" y="19">outbox_events</text>
+    <text x="10" y="46">PK  id : uuid</text>
+    <text x="10" y="64">    event_type : varchar(128)</text>
+    <text x="10" y="82">    payload : json</text>
+    <text x="10" y="100">    created_at : timestamp</text>
+    <text x="10" y="118">    published_at : timestamp</text>
+  </g>
+
+  <g transform="translate(320,450)">
+    <rect class="box" width="250" height="136"/>
+    <rect class="hdr-bg" width="250" height="28"/>
+    <text class="hdr" x="10" y="19">idempotency_records</text>
+    <text x="10" y="46">PK  user_id : int</text>
+    <text x="10" y="64">PK  operation : varchar(256)</text>
+    <text x="10" y="82">PK  key : uuid</text>
+    <text x="10" y="100">    payload_hash : varchar(64)</text>
+    <text x="10" y="118">    response_data : json</text>
+  </g>
+
+  <line class="rel" x1="240" y1="110" x2="320" y2="110"/>
+  <text class="lbl" x="248" y="103">1</text>
+  <text class="lbl" x="303" y="103">0..*</text>
+
+  <line class="rel" x1="135" y1="220" x2="135" y2="290"/>
+  <text class="lbl" x="142" y="238">1</text>
+  <text class="lbl" x="142" y="282">0..*</text>
+
+  <line class="rel" x1="540" y1="110" x2="620" y2="110"/>
+  <text class="lbl" x="548" y="103">1</text>
+  <text class="lbl" x="600" y="103">0..*</text>
+
+  <line class="rel" x1="735" y1="238" x2="735" y2="300"/>
+  <text class="lbl" x="742" y="256">1</text>
+  <text class="lbl" x="742" y="292">0..1</text>
+</svg>

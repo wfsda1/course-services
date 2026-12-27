@@ -1,0 +1,110 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-course_service}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-course_service}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - backend
+
+  migrate:
+    image: course-service/likhachev:20261219
+    build:
+      context: ./course-service
+      dockerfile: Dockerfile
+    entrypoint: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-course_service}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - backend
+
+  worker:
+    image: course-service/likhachev:20261219
+    build:
+      context: ./course-service
+      dockerfile: Dockerfile
+    container_name: course-worker
+    entrypoint: ["taskiq", "worker", "src.infrastructure.tasks.jobs:broker"]
+    env_file:
+      - path: ./course-service/.env
+        required: false
+    environment:
+      DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-course_service}
+      REDIS__URL: redis://redis:6379/0
+      TASKS__BROKER_URL: redis://redis:6379/1
+      WEBHOOK__SECRET: ${WEBHOOK__SECRET:?WEBHOOK__SECRET must be set}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - backend
+
+  course-service:
+    image: course-service/likhachev:20261219
+    build:
+      context: ./course-service
+      dockerfile: Dockerfile
+    container_name: course-service
+    env_file:
+      - path: ./course-service/.env
+        required: false
+    environment:
+      APP__TITLE: ${APP__TITLE:-Course service}
+      APP__DESCRIPTION: ${APP__DESCRIPTION:-Course service API}
+      APP__SUMMARY: ${APP__SUMMARY:-Backend service for courses management}
+      APP__VERSION: ${APP__VERSION:-0.1.0}
+      DATABASE__URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-course_service}
+      REDIS__URL: redis://redis:6379/0
+      TASKS__BROKER_URL: redis://redis:6379/1
+      CACHE__ENABLED: ${CACHE__ENABLED:-true}
+      RATE_LIMIT__ENABLED: ${RATE_LIMIT__ENABLED:-true}
+      CHECKER__BASE_URL: ${CHECKER__BASE_URL:-}
+      WEBHOOK__SECRET: ${WEBHOOK__SECRET:?WEBHOOK__SECRET must be set}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    networks:
+      - backend
+
+volumes:
+  postgres_data:
+
+networks:
+  backend:
+    driver: bridge
