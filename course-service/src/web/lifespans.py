@@ -2,14 +2,11 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-import httpx
 from fastapi import FastAPI
 from redis.asyncio import Redis
 
-from src.core.checker import get_code_checker
 from src.core.config import Settings, get_settings
 from src.domain.cache import CacheAdapter, RateLimiter
-from src.domain.clients import CodeCheckerClient
 from src.infrastructure.cache.memory import (
     InMemoryCacheAdapter,
     InMemoryRateLimiter,
@@ -19,41 +16,10 @@ from src.infrastructure.cache.redis_cache import RedisCacheAdapter
 from src.infrastructure.cache.redis_rate_limiter import RedisRateLimiter
 from src.infrastructure.db.session import create_engine, create_session_factory
 from src.infrastructure.db.uow import SqlAlchemyUnitOfWork
-from src.infrastructure.http.checker_client import HttpCodeCheckerClient
-from src.infrastructure.http.resilience import CircuitBreaker, RetryPolicy
-from src.infrastructure.http.resilient_client import (
-    HttpClientConfig,
-    ResilientHttpClient,
-)
+from src.infrastructure.http.checker_client import build_code_checker
 from src.infrastructure.tasks.broker import broker
 
 logger = logging.getLogger(__name__)
-
-
-def _build_checker(
-    settings: Settings,
-) -> tuple[CodeCheckerClient, httpx.AsyncClient | None]:
-    if not settings.checker.base_url:
-        return get_code_checker(), None
-    http_client = httpx.AsyncClient()
-    resilient = ResilientHttpClient(
-        client=http_client,
-        config=HttpClientConfig(
-            base_url=settings.checker.base_url,
-            timeout_seconds=settings.checker.timeout_seconds,
-            max_concurrency=settings.checker.max_concurrency,
-            retry=RetryPolicy(
-                max_retries=settings.checker.max_retries,
-                backoff_seconds=settings.checker.retry_backoff_seconds,
-                max_retry_after_seconds=settings.checker.max_retry_after_seconds,
-            ),
-        ),
-        circuit_breaker=CircuitBreaker(
-            failure_threshold=settings.checker.cb_failure_threshold,
-            recovery_seconds=settings.checker.cb_recovery_seconds,
-        ),
-    )
-    return HttpCodeCheckerClient(resilient), http_client
 
 
 def _build_cache_and_limiter(
@@ -104,7 +70,7 @@ async def lifespan_app(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     engine = create_engine(settings.database.url, echo=settings.database.echo)
     session_factory = create_session_factory(engine)
-    checker, http_client = _build_checker(settings)
+    checker, http_client = build_code_checker(settings)
     cache, rate_limiter, redis_client = _build_cache_and_limiter(settings)
 
     _app.state.engine = engine

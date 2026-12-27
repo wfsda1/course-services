@@ -1,11 +1,12 @@
 import asyncio
+import os
 
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from src.core.config import get_settings
+from src.core.config import DatabaseSettings
 from src.infrastructure.db import models  # noqa: F401
 from src.infrastructure.db.base import Base
 
@@ -14,7 +15,7 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return get_settings().database.url
+    return os.getenv("DATABASE__URL") or DatabaseSettings().url
 
 
 def run_migrations_offline() -> None:

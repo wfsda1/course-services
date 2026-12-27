@@ -1,7 +1,15 @@
+import httpx
+
+from src.core.checker import get_code_checker
+from src.core.config import Settings
 from src.core.exceptions import ExternalServiceUnavailableError
 from src.domain.clients import CodeCheckerClient
 from src.domain.enums import SubmissionStatus
-from src.infrastructure.http.resilient_client import ResilientHttpClient
+from src.infrastructure.http.resilience import CircuitBreaker, RetryPolicy
+from src.infrastructure.http.resilient_client import (
+    HttpClientConfig,
+    ResilientHttpClient,
+)
 
 _EXTERNAL_STATUS_MAP: dict[str, SubmissionStatus] = {
     "submitted": SubmissionStatus.SUBMITTED,
@@ -59,3 +67,29 @@ class HttpCodeCheckerClient(CodeCheckerClient):
             else None
         )
         return status, score
+
+
+def build_code_checker(
+    settings: Settings,
+) -> tuple[CodeCheckerClient, httpx.AsyncClient | None]:
+    if not settings.checker.base_url:
+        return get_code_checker(), None
+    http_client = httpx.AsyncClient()
+    resilient = ResilientHttpClient(
+        client=http_client,
+        config=HttpClientConfig(
+            base_url=settings.checker.base_url,
+            timeout_seconds=settings.checker.timeout_seconds,
+            max_concurrency=settings.checker.max_concurrency,
+            retry=RetryPolicy(
+                max_retries=settings.checker.max_retries,
+                backoff_seconds=settings.checker.retry_backoff_seconds,
+                max_retry_after_seconds=settings.checker.max_retry_after_seconds,
+            ),
+        ),
+        circuit_breaker=CircuitBreaker(
+            failure_threshold=settings.checker.cb_failure_threshold,
+            recovery_seconds=settings.checker.cb_recovery_seconds,
+        ),
+    )
+    return HttpCodeCheckerClient(resilient), http_client

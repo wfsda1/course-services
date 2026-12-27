@@ -52,8 +52,20 @@ uv run uvicorn src.main:app --host 127.0.0.1 --port 8888 --env-file ".env" --log
 ```
 
 ```bash
-uv run pytest -v
+uv run pytest -v --cov=src --cov-fail-under=75
 uv run ruff check ./src ./tests --config pyproject.toml
 uv run mypy ./src --config-file pyproject.toml
 uv run pylint ./src --rcfile pyproject.toml
+```
+
+## Docker и CI
+
+- `course-service/Dockerfile` - multi-stage сборка (`python:3.14-slim`, `uv==0.14.0`), запуск от непривилегированного пользователя `appuser`, без секретов внутри образа.
+- `docker-compose.yml` - поднимает `db` (PostgreSQL), `redis`, миграцию `migrate`, фоновый воркер `worker` (`taskiq`) и `course-service` (`course-service/likhachev:20261219`) в общей сети `backend`; наружу проброшен только порт `8000` сервиса `course-service`.
+- `.github/workflows/ci.yml` - CI-конвейер с проверками линтеров, тестами (`--cov-fail-under=75`), сборкой Docker-образа и e2e smoke-проверкой поднятого `docker compose` стека.
+
+Запуск через Docker Compose (из корня репозитория; переменные подставляются из корневого `.env` или окружения шелла, а не из `course-service/.env`):
+```bash
+cp .env.example .env
+docker compose up --build
 ```
