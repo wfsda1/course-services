@@ -4,11 +4,11 @@ from uuid import UUID
 from src.core.exceptions import ConflictError
 from src.core.services.common import (
     IdempotencyContext,
+    commit_submission_update,
     get_idempotent,
     now_utc,
     payload_hash,
     require_submission,
-    save_idempotent,
 )
 from src.domain.entities import Submission
 from src.domain.enums import SubmissionStatus
@@ -101,7 +101,4 @@ async def process_checker_webhook(
             created_at=submission.created_at,
             updated_at=now_utc(),
         )
-        await uow.submissions.save(updated)
-        await save_idempotent(uow, ctx, updated)
-        await uow.commit()
-        return updated
+        return await commit_submission_update(uow, ctx, updated)

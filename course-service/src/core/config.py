@@ -34,12 +34,40 @@ class DatabaseSettings(BaseSettings):
     echo: bool = False
 
 
+class RedisSettings(BaseSettings):
+    url: str | None = None
+    socket_timeout_seconds: float = 1.0
+    connect_timeout_seconds: float = 1.0
+
+
+class CacheSettings(BaseSettings):
+    enabled: bool = True
+    course_ttl_seconds: int = 300
+    list_ttl_seconds: int = 60
+
+
+class RateLimitSettings(BaseSettings):
+    enabled: bool = True
+    requests: int = 60
+    window_seconds: int = 60
+
+
+class TaskSettings(BaseSettings):
+    broker_url: str | None = None
+    max_retries: int = 3
+    retry_delay_seconds: float = 1.0
+
+
 @final
 class Settings(BaseSettings):
     app: AppSettings = AppSettings()
     checker: ExternalCheckerSettings = ExternalCheckerSettings()
     webhook: WebhookSettings = Field(default_factory=WebhookSettings)
     database: DatabaseSettings = DatabaseSettings()
+    redis: RedisSettings = RedisSettings()
+    cache: CacheSettings = CacheSettings()
+    rate_limit: RateLimitSettings = RateLimitSettings()
+    tasks: TaskSettings = TaskSettings()
 
     model_config = SettingsConfigDict(
         extra="allow",

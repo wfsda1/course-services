@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.core.checker import ExternalCodeChecker, get_code_checker
 from src.core.config import get_settings
+from src.infrastructure.cache.memory import InMemoryRateLimiter
 from tests.conftest import ADMIN_TOKEN, PROFESSOR_TOKEN, STUDENT_TOKEN
 
 
@@ -402,3 +403,29 @@ async def test_submission_timeout_returns_504(app: FastAPI) -> None:
             )
             assert res.status_code == 504
             assert res.json()["error"]["code"] == "CHECKER_TIMEOUT"
+
+
+def test_rate_limiting_middleware_returns_429_and_exempts_healthcheck(
+    app: FastAPI,
+) -> None:
+    app.state.rate_limiter = InMemoryRateLimiter(limit=2, window_seconds=60)
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+
+    r1 = client.get("/api/v1/courses", headers=headers)
+    assert r1.status_code == 200
+    assert r1.headers["X-RateLimit-Limit"] == "2"
+    assert r1.headers["X-RateLimit-Remaining"] == "1"
+
+    r2 = client.get("/api/v1/courses", headers=headers)
+    assert r2.status_code == 200
+    assert r2.headers["X-RateLimit-Remaining"] == "0"
+
+    r3 = client.get("/api/v1/courses", headers=headers)
+    assert r3.status_code == 429
+    assert r3.headers["content-type"].startswith("application/problem+json")
+    assert r3.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+    assert int(r3.headers["Retry-After"]) >= 1
+
+    health = client.get("/service")
+    assert health.status_code == 200

@@ -12,11 +12,12 @@ from src.core.config import Settings
 from src.core.exceptions import ConflictError
 from src.core.services import assignments, courses, reviews, submissions
 from src.core.services.assignments import AssignmentData, AssignmentQuery
-from src.core.services.courses import CourseData
+from src.core.services.courses import CourseData, EnrollmentData
 from src.core.services.reviews import ReviewData
 from src.core.services.submissions import SubmissionData
 from src.domain.entities import CurrentUser, IdempotencyRecord
 from src.domain.enums import CourseStatus, UserRole
+from src.infrastructure.cache.memory import InMemoryCacheAdapter, NoOpCacheAdapter
 from src.infrastructure.db.base import Base
 from src.infrastructure.db.models import CourseModel
 from src.infrastructure.db.session import create_engine, create_session_factory
@@ -64,7 +65,7 @@ async def test_sqlalchemy_uow_crud_rollback_and_outbox(tmp_path: Path) -> None:
         await courses.patch_course(
             uow, prof, course.id, {"status": CourseStatus.PUBLISHED}
         )
-        await courses.enroll_student(uow, admin, course.id, 10, uuid4())
+        await courses.enroll_student(uow, admin, EnrollmentData(course.id, 10), uuid4())
 
         assignment = await assignments.create_assignment(
             uow,
@@ -243,5 +244,42 @@ async def test_api_with_sqlalchemy_uow(tmp_path: Path, settings: Settings) -> No
             )
             assert get_resp.status_code == 200
             assert get_resp.json()["title"] == "SQLAlchemy Database API Course"
+    finally:
+        await engine.dispose()
+
+
+async def test_cache_aside_enabled_vs_disabled_sql_queries(tmp_path: Path) -> None:
+    engine, session_factory = await _init_db(tmp_path, "cache_compare.db")
+    uow = SqlAlchemyUnitOfWork(session_factory)
+    admin = CurrentUser(user_id=3, role=UserRole.ADMIN)
+
+    try:
+        course = await courses.create_course(
+            uow, admin, CourseData("Operating Systems", None, 5), uuid4()
+        )
+        selects: list[str] = []
+
+        def _count_selects(
+            _conn, _cursor, statement: str, _params, _context, _executemany
+        ) -> None:
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _count_selects)
+        try:
+            noop_cache = NoOpCacheAdapter()
+            for _ in range(5):
+                loaded = await courses.get_course(uow, admin, course.id, noop_cache)
+                assert loaded.title == "Operating Systems"
+            assert len(selects) == 5
+
+            selects.clear()
+            cache = InMemoryCacheAdapter()
+            for _ in range(5):
+                loaded = await courses.get_course(uow, admin, course.id, cache)
+                assert loaded.title == "Operating Systems"
+            assert len(selects) == 1
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _count_selects)
     finally:
         await engine.dispose()

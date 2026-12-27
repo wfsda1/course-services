@@ -1,10 +1,15 @@
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from src.core.config import get_settings
 from src.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from src.core.services.common import (
     IdempotencyContext,
+    PageQuery,
     can_view_course,
+    can_view_course_quick,
+    deserialize_entity,
+    deserialize_page,
     ensure_course_manage_access,
     get_idempotent,
     now_utc,
@@ -12,7 +17,10 @@ from src.core.services.common import (
     payload_hash,
     require_course,
     save_idempotent,
+    serialize_entity,
+    serialize_page,
 )
+from src.domain.cache import CacheAdapter
 from src.domain.entities import Course, CurrentUser, IdempotencyRecord
 from src.domain.enums import CourseStatus, UserRole
 from src.domain.repositories import UnitOfWork
@@ -25,13 +33,63 @@ class CourseData:
     professor_id: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class EnrollmentData:
+    course_id: UUID
+    student_id: int
+
+
+def _course_cache_key(course_id: UUID) -> str:
+    return f"course:{course_id}"
+
+
+def _courses_list_cache_key(user: CurrentUser, query: PageQuery) -> str:
+    return (
+        f"courses:list:{user.role.value}:{user.user_id}:"
+        f"{query.offset}:{query.limit}:{query.sort}"
+    )
+
+
+async def _invalidate_course_cache(cache: CacheAdapter | None, course_id: UUID) -> None:
+    if cache is None:
+        return
+    await cache.delete(_course_cache_key(course_id))
+    await cache.delete_by_prefix("courses:list:")
+    await cache.delete_by_prefix("assignments:list:")
+
+
+async def _check_cached_course_access(
+    uow: UnitOfWork, course: Course, user: CurrentUser
+) -> bool:
+    quick = can_view_course_quick(course, user)
+    if quick is not None:
+        return quick
+    async with uow:
+        students = await uow.courses.get_students(course.id)
+        return user.user_id in students
+
+
 async def list_courses(
-    uow: UnitOfWork, user: CurrentUser, offset: int, limit: int, sort: str
+    uow: UnitOfWork,
+    user: CurrentUser,
+    query: PageQuery,
+    cache: CacheAdapter | None = None,
 ) -> tuple[list[Course], int]:
+    cache_key = _courses_list_cache_key(user, query)
+    if cache is not None:
+        raw = await cache.get(cache_key)
+        if raw is not None:
+            return deserialize_page(Course, raw)
+
     async with uow:
         all_courses = await uow.courses.list_all()
         visible = [c for c in all_courses if await can_view_course(uow, c, user)]
-        return paginate(visible, offset, limit, sort)
+        items, total = paginate(visible, query.offset, query.limit, query.sort)
+
+    if cache is not None:
+        ttl = get_settings().cache.list_ttl_seconds
+        await cache.set(cache_key, serialize_page(items, total), ttl)
+    return items, total
 
 
 async def create_course(
@@ -39,6 +97,7 @@ async def create_course(
     user: CurrentUser,
     data: CourseData,
     idempotency_key: UUID,
+    cache: CacheAdapter | None = None,
 ) -> Course:
     if user.role != UserRole.ADMIN:
         raise ForbiddenError("Only admin can create courses", code="FORBIDDEN")
@@ -72,15 +131,38 @@ async def create_course(
         await uow.courses.save(course)
         await save_idempotent(uow, ctx, course)
         await uow.commit()
-        return course
+
+    if cache is not None:
+        await cache.delete_by_prefix("courses:list:")
+    return course
 
 
-async def get_course(uow: UnitOfWork, user: CurrentUser, course_id: UUID) -> Course:
+async def get_course(
+    uow: UnitOfWork,
+    user: CurrentUser,
+    course_id: UUID,
+    cache: CacheAdapter | None = None,
+) -> Course:
+    cache_key = _course_cache_key(course_id)
+    if cache is not None:
+        raw = await cache.get(cache_key)
+        if raw is not None:
+            course = deserialize_entity(Course, raw)
+            if not await _check_cached_course_access(uow, course, user):
+                raise ForbiddenError("Course is not accessible", code="FORBIDDEN")
+            return course
+
     async with uow:
         course = await require_course(uow, course_id)
-        if not await can_view_course(uow, course, user):
-            raise ForbiddenError("Course is not accessible", code="FORBIDDEN")
-        return course
+        allowed = await can_view_course(uow, course, user)
+
+    if not allowed:
+        raise ForbiddenError("Course is not accessible", code="FORBIDDEN")
+
+    if cache is not None:
+        ttl = get_settings().cache.course_ttl_seconds
+        await cache.set(cache_key, serialize_entity(course), ttl)
+    return course
 
 
 async def patch_course(
@@ -88,6 +170,7 @@ async def patch_course(
     user: CurrentUser,
     course_id: UUID,
     updates: dict[str, object],
+    cache: CacheAdapter | None = None,
 ) -> Course:
     async with uow:
         course = await require_course(uow, course_id)
@@ -117,7 +200,9 @@ async def patch_course(
         )
         await uow.courses.save(updated)
         await uow.commit()
-        return updated
+
+    await _invalidate_course_cache(cache, course_id)
+    return updated
 
 
 async def put_course(
@@ -125,6 +210,7 @@ async def put_course(
     user: CurrentUser,
     course_id: UUID,
     data: CourseData,
+    cache: CacheAdapter | None = None,
 ) -> Course:
     if user.role != UserRole.ADMIN:
         raise ForbiddenError("Only admin can replace courses", code="FORBIDDEN")
@@ -141,16 +227,25 @@ async def put_course(
         )
         await uow.courses.save(updated)
         await uow.commit()
-        return updated
+
+    await _invalidate_course_cache(cache, course_id)
+    return updated
 
 
-async def delete_course(uow: UnitOfWork, user: CurrentUser, course_id: UUID) -> None:
+async def delete_course(
+    uow: UnitOfWork,
+    user: CurrentUser,
+    course_id: UUID,
+    cache: CacheAdapter | None = None,
+) -> None:
     if user.role != UserRole.ADMIN:
         raise ForbiddenError("Only admin can delete courses", code="FORBIDDEN")
     async with uow:
         await require_course(uow, course_id)
         await uow.courses.delete(course_id)
         await uow.commit()
+
+    await _invalidate_course_cache(cache, course_id)
 
 
 async def get_course_students(
@@ -162,28 +257,39 @@ async def get_course_students(
         return await uow.courses.get_students(course_id)
 
 
+async def _invalidate_student_cache(
+    cache: CacheAdapter | None, student_id: int
+) -> None:
+    if cache is None:
+        return
+    await cache.delete_by_prefix(f"courses:list:student:{student_id}:")
+    await cache.delete_by_prefix(f"assignments:list:student:{student_id}:")
+
+
 async def enroll_student(
     uow: UnitOfWork,
     user: CurrentUser,
-    course_id: UUID,
-    student_id: int,
+    data: EnrollmentData,
     idempotency_key: UUID,
+    cache: CacheAdapter | None = None,
 ) -> None:
     if user.role != UserRole.ADMIN:
         raise ForbiddenError("Only admin can enroll students", code="FORBIDDEN")
 
-    op = f"POST:/api/v1/courses/{course_id}/students/{student_id}"
-    req_hash = payload_hash({"course_id": str(course_id), "student_id": student_id})
+    op = f"POST:/api/v1/courses/{data.course_id}/students/{data.student_id}"
+    req_hash = payload_hash(
+        {"course_id": str(data.course_id), "student_id": data.student_id}
+    )
 
     async with uow:
-        await require_course(uow, course_id)
+        await require_course(uow, data.course_id)
         existing = await uow.idempotency.get(user.user_id, op, idempotency_key)
         if existing is not None:
             if existing.payload_hash != req_hash:
                 raise ConflictError("Idempotency-Key conflict", code="CONFLICT")
             return
 
-        await uow.courses.add_student(course_id, student_id)
+        await uow.courses.add_student(data.course_id, data.student_id)
         await uow.idempotency.save(
             IdempotencyRecord(
                 user_id=user.user_id,
@@ -195,9 +301,15 @@ async def enroll_student(
         )
         await uow.commit()
 
+    await _invalidate_student_cache(cache, data.student_id)
+
 
 async def remove_student(
-    uow: UnitOfWork, user: CurrentUser, course_id: UUID, student_id: int
+    uow: UnitOfWork,
+    user: CurrentUser,
+    course_id: UUID,
+    student_id: int,
+    cache: CacheAdapter | None = None,
 ) -> None:
     if user.role != UserRole.ADMIN:
         raise ForbiddenError("Only admin can remove students", code="FORBIDDEN")
@@ -205,6 +317,11 @@ async def remove_student(
         await require_course(uow, course_id)
         students = await uow.courses.get_students(course_id)
         if student_id not in students:
-            raise NotFoundError("Student is not enrolled", code="STUDENT_NOT_FOUND")
+            raise NotFoundError(
+                "Student is not enrolled in this course",
+                code="STUDENT_NOT_ENROLLED",
+            )
         await uow.courses.remove_student(course_id, student_id)
         await uow.commit()
+
+    await _invalidate_student_cache(cache, student_id)

@@ -25,6 +25,21 @@
   - Bulkhead: `asyncio.Semaphore(CHECKER__MAX_CONCURRENCY)` на время HTTP-попытки.
 - Входящий webhook `POST /api/v1/webhooks/checker`: проверка `X-Timestamp` (окно `WEBHOOK__MAX_AGE_SECONDS`) и `X-Signature` (`HMAC-SHA256` через `hmac.compare_digest`), идемпотентность по `event_id` и проверка допустимых переходов статусов `SubmissionStatus`.
 
+## Кэширование, Rate Limiting и фоновые задачи
+
+- **Cache Aside (`RedisCacheAdapter` / `InMemoryCacheAdapter` / `NoOpCacheAdapter`)**:
+  - Кэшируются `course:{id}` (TTL `CACHE__COURSE_TTL_SECONDS=300`) и списки `courses:list:...`, `assignments:list:...` (TTL `CACHE__LIST_TTL_SECONDS=60`, ключи изолированы по `role` и `user_id`).
+  - После cache hit для `get_course` обязательно проверяются права доступа (черновик не отдаётся неавторизованному студенту).
+  - Инвалидация выполняется после `uow.commit()`, удаление по префиксу в Redis идёт через `SCAN` + `UNLINK`. При недоступности Redis кэш деградирует в БД.
+- **Rate Limiting (`RedisRateLimiter` с атомарным Lua-скриптом / `InMemoryRateLimiter`)**:
+  - Ограничение `RATE_LIMIT__REQUESTS` запросов за `RATE_LIMIT__WINDOW_SECONDS`, ответ `429 RATE_LIMIT_EXCEEDED` с `Retry-After` и `X-RateLimit-*`. Маршруты `/service`, `/docs`, `/openapi.json`, `/api/v1/webhooks/checker` исключены.
+  - В продакшене лимитирование по `sub` из JWT безопасно только после криптографической проверки подписи токена (или на API Gateway).
+- **Фоновые задачи (`taskiq` + `taskiq-redis`)**:
+  - `dispatch_outbox_events` (публикация событий из `outbox_events`) и `evaluate_submission_task` (асинхронная проверка решения).
+  - `SmartRetryMiddleware` повторяет только временные сбои (`ExternalServiceTimeoutError`, `ExternalServiceUnavailableError`) до `TASKS__MAX_RETRIES` раз.
+  - Идемпотентность: `task_event_id` пишется в `idempotency_records` в одной транзакции с обновлением `submission`; терминальные статусы не перезаписываются.
+  - Без `TASKS__BROKER_URL` используется `InMemoryBroker`, с Redis - `ListQueueBroker`.
+
 ## Запуск и проверки
 
 Перед запуском скопируйте `.env.example` в `.env` и обязательно задайте непустой `WEBHOOK__SECRET` (без него сервис не стартует).

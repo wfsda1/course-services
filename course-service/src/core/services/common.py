@@ -119,6 +119,45 @@ async def save_idempotent(
     )
 
 
+async def commit_submission_update(
+    uow: UnitOfWork,
+    ctx: IdempotencyContext,
+    submission: Submission,
+) -> Submission:
+    await uow.submissions.save(submission)
+    await save_idempotent(uow, ctx, submission)
+    await uow.commit()
+    return submission
+
+
+@dataclass(frozen=True, slots=True)
+class PageQuery:
+    offset: int
+    limit: int
+    sort: str
+
+
+def serialize_entity(entity: DomainEntity) -> str:
+    return json.dumps(entity_to_dict(entity))
+
+
+def deserialize_entity(entity_cls: type[EntityT], raw: str) -> EntityT:
+    data = json.loads(raw)
+    return _restore_entity(entity_cls, data)
+
+
+def serialize_page(items: list[ItemT], total: int) -> str:
+    return json.dumps(
+        {"items": [entity_to_dict(item) for item in items], "total": total}
+    )
+
+
+def deserialize_page(entity_cls: type[EntityT], raw: str) -> tuple[list[EntityT], int]:
+    payload = json.loads(raw)
+    items = [_restore_entity(entity_cls, item) for item in payload["items"]]
+    return items, int(payload["total"])
+
+
 def paginate(
     items: list[ItemT], offset: int, limit: int, sort: str
 ) -> tuple[list[ItemT], int]:
@@ -156,7 +195,7 @@ def ensure_course_manage_access(course: Course, user: CurrentUser) -> None:
     raise ForbiddenError("Insufficient permissions for this course", code="FORBIDDEN")
 
 
-async def can_view_course(uow: UnitOfWork, course: Course, user: CurrentUser) -> bool:
+def can_view_course_quick(course: Course, user: CurrentUser) -> bool | None:
     if user.role == UserRole.ADMIN:
         return True
     if user.role == UserRole.PROFESSOR:
@@ -166,5 +205,12 @@ async def can_view_course(uow: UnitOfWork, course: Course, user: CurrentUser) ->
         )
     if course.status == CourseStatus.PUBLISHED:
         return True
+    return None
+
+
+async def can_view_course(uow: UnitOfWork, course: Course, user: CurrentUser) -> bool:
+    quick = can_view_course_quick(course, user)
+    if quick is not None:
+        return quick
     students = await uow.courses.get_students(course.id)
     return user.user_id in students

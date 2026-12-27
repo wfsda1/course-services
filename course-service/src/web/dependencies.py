@@ -8,15 +8,17 @@ from uuid import UUID
 from fastapi import Depends, Header, Request
 
 from src.core.exceptions import UnauthorizedError
+from src.domain.cache import CacheAdapter
 from src.domain.clients import CodeCheckerClient
 from src.domain.entities import CurrentUser
 from src.domain.enums import UserRole
 from src.domain.repositories import UnitOfWork
+from src.infrastructure.cache.memory import NoOpCacheAdapter
 from src.infrastructure.db.uow import SqlAlchemyUnitOfWork
 from src.infrastructure.in_memory import InMemoryUnitOfWork, default_store
 
 
-def _decode_jwt(token: str) -> dict[str, object]:
+def decode_jwt_payload(token: str) -> dict[str, object]:
     parts = token.split(".")
     if len(parts) != 3:
         raise UnauthorizedError("Invalid JWT format", code="TOKEN_INVALID")
@@ -44,7 +46,7 @@ def get_current_user(
     if scheme.lower() != "bearer" or not token:
         raise UnauthorizedError("Invalid authorization header", code="TOKEN_INVALID")
 
-    payload = _decode_jwt(token)
+    payload = decode_jwt_payload(token)
 
     exp = payload.get("exp")
     if isinstance(exp, bool) or not isinstance(exp, (int, float)):
@@ -83,7 +85,15 @@ def get_checker(request: Request) -> CodeCheckerClient | None:
     return None
 
 
+def get_cache(request: Request) -> CacheAdapter:
+    cache = getattr(request.app.state, "cache", None)
+    if isinstance(cache, CacheAdapter):
+        return cache
+    return NoOpCacheAdapter()
+
+
 CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
 IdempotencyKeyDep = Annotated[UUID, Depends(get_idempotency_key)]
 UowDep = Annotated[UnitOfWork, Depends(get_uow)]
 CheckerDep = Annotated[CodeCheckerClient | None, Depends(get_checker)]
+CacheDep = Annotated[CacheAdapter, Depends(get_cache)]

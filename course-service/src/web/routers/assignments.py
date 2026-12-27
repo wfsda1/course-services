@@ -5,7 +5,12 @@ from fastapi import APIRouter, Depends, Query
 
 from src.core.services import assignments as assignments_service
 from src.core.services.assignments import AssignmentData, AssignmentQuery
-from src.web.dependencies import CurrentUserDep, IdempotencyKeyDep, UowDep
+from src.web.dependencies import (
+    CacheDep,
+    CurrentUserDep,
+    IdempotencyKeyDep,
+    UowDep,
+)
 from src.web.dto.inputs import AssignmentCreateDto, AssignmentUpdateDto
 from src.web.dto.outputs import AssignmentDto, AssignmentsDto, PaginationDto, Sort
 
@@ -27,9 +32,12 @@ def _assignment_query(
 async def list_assignments(
     user: CurrentUserDep,
     uow: UowDep,
+    cache: CacheDep,
     query: Annotated[AssignmentQuery, Depends(_assignment_query)],
 ) -> AssignmentsDto:
-    items, total = await assignments_service.list_assignments(uow, user, query)
+    items, total = await assignments_service.list_assignments(
+        uow, user, query, cache=cache
+    )
     return AssignmentsDto(
         data=[AssignmentDto.model_validate(item) for item in items],
         pagination=PaginationDto(offset=query.offset, limit=query.limit, total=total),
@@ -42,6 +50,7 @@ async def create_assignment(
     user: CurrentUserDep,
     uow: UowDep,
     idempotency_key: IdempotencyKeyDep,
+    cache: CacheDep,
 ) -> AssignmentDto:
     assignment = await assignments_service.create_assignment(
         uow,
@@ -54,6 +63,7 @@ async def create_assignment(
             payload.description,
         ),
         idempotency_key,
+        cache=cache,
     )
     return AssignmentDto.model_validate(assignment)
 
@@ -76,15 +86,20 @@ async def patch_assignment(
     payload: AssignmentUpdateDto,
     user: CurrentUserDep,
     uow: UowDep,
+    cache: CacheDep,
 ) -> AssignmentDto:
     assignment = await assignments_service.patch_assignment(
-        uow, user, assignment_id, payload.model_dump(exclude_unset=True)
+        uow,
+        user,
+        assignment_id,
+        payload.model_dump(exclude_unset=True),
+        cache=cache,
     )
     return AssignmentDto.model_validate(assignment)
 
 
 @assignments_router.delete("/{assignment_id}", status_code=204)
 async def delete_assignment(
-    assignment_id: UUID, user: CurrentUserDep, uow: UowDep
+    assignment_id: UUID, user: CurrentUserDep, uow: UowDep, cache: CacheDep
 ) -> None:
-    await assignments_service.delete_assignment(uow, user, assignment_id)
+    await assignments_service.delete_assignment(uow, user, assignment_id, cache=cache)

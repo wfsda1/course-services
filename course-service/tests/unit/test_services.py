@@ -6,7 +6,7 @@ import pytest
 from src.core.checker import ExternalCodeChecker
 from src.core.services import assignments, courses, reviews, submissions
 from src.core.services.assignments import AssignmentData
-from src.core.services.courses import CourseData
+from src.core.services.courses import CourseData, EnrollmentData
 from src.core.services.reviews import ReviewData
 from src.core.services.submissions import SubmissionData
 from src.domain.entities import CurrentUser
@@ -50,7 +50,7 @@ async def test_isolated_services_and_transactional_outbox() -> None:
     assert cached.id == course.id
 
     await courses.patch_course(uow, prof, course.id, {"status": CourseStatus.PUBLISHED})
-    await courses.enroll_student(uow, admin, course.id, 10, uuid4())
+    await courses.enroll_student(uow, admin, EnrollmentData(course.id, 10), uuid4())
 
     assignment = await assignments.create_assignment(
         uow,

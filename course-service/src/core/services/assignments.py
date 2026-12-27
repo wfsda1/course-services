@@ -2,10 +2,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from src.core.config import get_settings
 from src.core.exceptions import ForbiddenError
 from src.core.services.common import (
     IdempotencyContext,
     can_view_course,
+    deserialize_page,
     ensure_course_manage_access,
     get_idempotent,
     now_utc,
@@ -14,7 +16,9 @@ from src.core.services.common import (
     require_assignment,
     require_course,
     save_idempotent,
+    serialize_page,
 )
+from src.domain.cache import CacheAdapter
 from src.domain.entities import Assignment, CurrentUser
 from src.domain.repositories import UnitOfWork
 
@@ -36,11 +40,25 @@ class AssignmentData:
     description: str
 
 
+def _assignments_list_cache_key(user: CurrentUser, query: AssignmentQuery) -> str:
+    return (
+        f"assignments:list:{user.role.value}:{user.user_id}:{query.course_id}:"
+        f"{query.offset}:{query.limit}:{query.sort}"
+    )
+
+
 async def list_assignments(
     uow: UnitOfWork,
     user: CurrentUser,
     query: AssignmentQuery,
+    cache: CacheAdapter | None = None,
 ) -> tuple[list[Assignment], int]:
+    cache_key = _assignments_list_cache_key(user, query)
+    if cache is not None:
+        raw = await cache.get(cache_key)
+        if raw is not None:
+            return deserialize_page(Assignment, raw)
+
     async with uow:
         visible: list[Assignment] = []
         for course, items in await uow.courses.list_with_assignments():
@@ -48,7 +66,12 @@ async def list_assignments(
                 continue
             if await can_view_course(uow, course, user):
                 visible.extend(items)
-        return paginate(visible, query.offset, query.limit, query.sort)
+        result_items, total = paginate(visible, query.offset, query.limit, query.sort)
+
+    if cache is not None:
+        ttl = get_settings().cache.list_ttl_seconds
+        await cache.set(cache_key, serialize_page(result_items, total), ttl)
+    return result_items, total
 
 
 async def create_assignment(
@@ -56,6 +79,7 @@ async def create_assignment(
     user: CurrentUser,
     data: AssignmentData,
     idempotency_key: UUID,
+    cache: CacheAdapter | None = None,
 ) -> Assignment:
     req_hash = payload_hash(
         {
@@ -91,7 +115,10 @@ async def create_assignment(
         await uow.assignments.save(assignment)
         await save_idempotent(uow, ctx, assignment)
         await uow.commit()
-        return assignment
+
+    if cache is not None:
+        await cache.delete_by_prefix("assignments:list:")
+    return assignment
 
 
 async def get_assignment(
@@ -110,6 +137,7 @@ async def patch_assignment(
     user: CurrentUser,
     assignment_id: UUID,
     updates: dict[str, object],
+    cache: CacheAdapter | None = None,
 ) -> Assignment:
     async with uow:
         assignment = await require_assignment(uow, assignment_id)
@@ -139,11 +167,17 @@ async def patch_assignment(
         )
         await uow.assignments.save(updated)
         await uow.commit()
-        return updated
+
+    if cache is not None:
+        await cache.delete_by_prefix("assignments:list:")
+    return updated
 
 
 async def delete_assignment(
-    uow: UnitOfWork, user: CurrentUser, assignment_id: UUID
+    uow: UnitOfWork,
+    user: CurrentUser,
+    assignment_id: UUID,
+    cache: CacheAdapter | None = None,
 ) -> None:
     async with uow:
         assignment = await require_assignment(uow, assignment_id)
@@ -151,3 +185,6 @@ async def delete_assignment(
         ensure_course_manage_access(course, user)
         await uow.assignments.delete(assignment_id)
         await uow.commit()
+
+    if cache is not None:
+        await cache.delete_by_prefix("assignments:list:")
