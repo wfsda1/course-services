@@ -1,8 +1,10 @@
+from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from src.core.checker import ExternalCodeChecker, get_code_checker
 from src.core.exceptions import ConflictError, ForbiddenError
 from src.core.services.common import (
+    IdempotencyContext,
     ensure_course_manage_access,
     get_idempotent,
     now_utc,
@@ -11,53 +13,53 @@ from src.core.services.common import (
     require_assignment,
     require_course,
     require_submission,
+    save_idempotent,
 )
-from src.core.storage import storage
-from src.web.dto.inputs import SubmissionCreateDto
-from src.web.dto.outputs import (
-    CurrentUserDto,
-    SubmissionDto,
-    SubmissionsDto,
-    UserRole,
-)
+from src.domain.entities import CurrentUser, OutboxEvent, Submission
+from src.domain.enums import UserRole
+from src.domain.repositories import UnitOfWork
+
+
+@dataclass(frozen=True, slots=True)
+class SubmissionData:
+    assignment_id: UUID
+    repository_url: str
 
 
 async def list_submissions(
-    user: CurrentUserDto, offset: int, limit: int, sort: str
-) -> SubmissionsDto:
-    visible: list[SubmissionDto] = []
-
-    for sub in storage.submissions.values():
-        if user.role == UserRole.ADMIN:
-            visible.append(sub)
-        elif user.role == UserRole.STUDENT and sub.student_id == user.user_id:
-            visible.append(sub)
-        elif user.role == UserRole.PROFESSOR:
-            assignment = storage.assignments.get(sub.assignment_id)
-            course = storage.courses.get(assignment.course_id) if assignment else None
-            if course is not None and course.professor_id == user.user_id:
+    uow: UnitOfWork, user: CurrentUser, offset: int, limit: int, sort: str
+) -> tuple[list[Submission], int]:
+    async with uow:
+        all_subs = await uow.submissions.list_all()
+        visible: list[Submission] = []
+        for sub in all_subs:
+            if user.role == UserRole.ADMIN:
                 visible.append(sub)
+            elif user.role == UserRole.STUDENT and sub.student_id == user.user_id:
+                visible.append(sub)
+            elif user.role == UserRole.PROFESSOR:
+                assignment = await uow.assignments.get(sub.assignment_id)
+                course = (
+                    await uow.courses.get(assignment.course_id)
+                    if assignment is not None
+                    else None
+                )
+                if course is not None and course.professor_id == user.user_id:
+                    visible.append(sub)
+        return paginate(visible, offset, limit, sort)
 
-    data, pagination = paginate(visible, offset, limit, sort)
-    return SubmissionsDto(data=data, pagination=pagination)
 
-
-def _check_submission_allowed(
-    user: CurrentUserDto,
-    payload: SubmissionCreateDto,
+async def _check_submission_allowed(
+    uow: UnitOfWork, user: CurrentUser, assignment_id: UUID
 ) -> int:
-    assignment = require_assignment(payload.assignment_id)
-    students = storage.course_students.get(assignment.course_id, set())
-
+    assignment = await require_assignment(uow, assignment_id)
+    students = await uow.courses.get_students(assignment.course_id)
     if user.user_id not in students:
         raise ForbiddenError("Student is not enrolled in this course", code="FORBIDDEN")
 
-    existing = [
-        s
-        for s in storage.submissions.values()
-        if s.assignment_id == payload.assignment_id and s.student_id == user.user_id
-    ]
-
+    existing = await uow.submissions.list_by_student_and_assignment(
+        user.user_id, assignment_id
+    )
     if len(existing) >= assignment.max_attempts:
         raise ConflictError(
             "Maximum submission attempts exceeded",
@@ -67,63 +69,85 @@ def _check_submission_allowed(
 
 
 async def create_submission(
-    user: CurrentUserDto,
-    payload: SubmissionCreateDto,
+    uow: UnitOfWork,
+    user: CurrentUser,
+    data: SubmissionData,
     idempotency_key: UUID,
     checker: ExternalCodeChecker | None = None,
-) -> SubmissionDto:
+) -> Submission:
     if user.role != UserRole.STUDENT:
         raise ForbiddenError("Only students can submit solutions", code="FORBIDDEN")
 
-    req_hash = payload_hash(payload.model_dump(mode="json"))
-    cache_key = (user.user_id, "POST:/api/v1/submissions", idempotency_key)
+    req_hash = payload_hash(
+        {
+            "assignment_id": str(data.assignment_id),
+            "repository_url": data.repository_url,
+        }
+    )
+    ctx = IdempotencyContext(
+        user.user_id, "POST:/api/v1/submissions", idempotency_key, req_hash
+    )
 
-    async with storage.lock:
-        cached = get_idempotent(cache_key, req_hash, SubmissionDto)
+    async with uow:
+        cached = await get_idempotent(uow, ctx, Submission)
         if cached is not None:
             return cached
-        _check_submission_allowed(user, payload)
+        await _check_submission_allowed(uow, user, data.assignment_id)
 
     active_checker = checker or get_code_checker()
-    status, auto_score = await active_checker.evaluate(str(payload.repository_url))
+    status, auto_score = await active_checker.evaluate(data.repository_url)
 
-    async with storage.lock:
-        cached = get_idempotent(cache_key, req_hash, SubmissionDto)
+    async with uow:
+        cached = await get_idempotent(uow, ctx, Submission)
         if cached is not None:
             return cached
-        attempt_number = _check_submission_allowed(user, payload)
+        attempt_number = await _check_submission_allowed(uow, user, data.assignment_id)
 
         now = now_utc()
-        submission = SubmissionDto(
+        submission = Submission(
             id=uuid4(),
-            assignment_id=payload.assignment_id,
+            assignment_id=data.assignment_id,
             student_id=user.user_id,
-            repository_url=str(payload.repository_url),
+            repository_url=data.repository_url,
             status=status,
             attempt=attempt_number,
             auto_score=auto_score,
             created_at=now,
             updated_at=now,
         )
-
-        storage.submissions[submission.id] = submission
-        storage.idempotency[cache_key] = (req_hash, submission)
+        await uow.submissions.save(submission)
+        await uow.outbox.add(
+            OutboxEvent(
+                id=uuid4(),
+                event_type="submission.created",
+                payload={
+                    "submission_id": str(submission.id),
+                    "assignment_id": str(data.assignment_id),
+                    "student_id": user.user_id,
+                    "status": status.value,
+                },
+                created_at=now,
+            )
+        )
+        await save_idempotent(uow, ctx, submission)
+        await uow.commit()
         return submission
 
 
-async def get_submission(user: CurrentUserDto, submission_id: UUID) -> SubmissionDto:
-    sub = require_submission(submission_id)
-    if user.role == UserRole.ADMIN:
+async def get_submission(
+    uow: UnitOfWork, user: CurrentUser, submission_id: UUID
+) -> Submission:
+    async with uow:
+        sub = await require_submission(uow, submission_id)
+        if user.role == UserRole.ADMIN:
+            return sub
+        if user.role == UserRole.STUDENT:
+            if sub.student_id != user.user_id:
+                raise ForbiddenError(
+                    "Cannot view other student's submission", code="FORBIDDEN"
+                )
+            return sub
+        assignment = await require_assignment(uow, sub.assignment_id)
+        course = await require_course(uow, assignment.course_id)
+        ensure_course_manage_access(course, user)
         return sub
-
-    if user.role == UserRole.STUDENT:
-        if sub.student_id != user.user_id:
-            raise ForbiddenError(
-                "Cannot view other student's submission", code="FORBIDDEN"
-            )
-        return sub
-
-    assignment = require_assignment(sub.assignment_id)
-    course = require_course(assignment.course_id)
-    ensure_course_manage_access(course, user)
-    return sub

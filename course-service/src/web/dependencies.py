@@ -8,30 +8,33 @@ from uuid import UUID
 from fastapi import Depends, Header
 
 from src.core.exceptions import UnauthorizedError
-from src.web.dto.outputs import CurrentUserDto, UserRole
+from src.domain.entities import CurrentUser
+from src.domain.enums import UserRole
+from src.domain.repositories import UnitOfWork
+from src.infrastructure.in_memory import InMemoryUnitOfWork, default_store
 
 
 def _decode_jwt(token: str) -> dict[str, object]:
     parts = token.split(".")
     if len(parts) != 3:
-        raise UnauthorizedError("Invalid token", code="TOKEN_INVALID")
+        raise UnauthorizedError("Invalid JWT format", code="TOKEN_INVALID")
 
-    payload = parts[1]
-    padding = "=" * (-len(payload) % 4)
+    payload_b64 = parts[1]
+    padding = "=" * (-len(payload_b64) % 4)
     try:
-        raw_jwt = base64.urlsafe_b64decode(payload + padding)
-        data = json.loads(raw_jwt.decode("utf-8"))
-    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise UnauthorizedError("Invalid token", code="TOKEN_INVALID") from e
+        raw_bytes = base64.urlsafe_b64decode(payload_b64 + padding)
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise UnauthorizedError("Invalid JWT payload", code="TOKEN_INVALID") from exc
 
     if not isinstance(data, dict):
-        raise UnauthorizedError("Invalid token", code="TOKEN_INVALID")
+        raise UnauthorizedError("Invalid JWT payload", code="TOKEN_INVALID")
     return data
 
 
 def get_current_user(
     authorization: Annotated[str | None, Header()] = None,
-) -> CurrentUserDto:
+) -> CurrentUser:
     if not authorization:
         raise UnauthorizedError("Token is missing", code="TOKEN_MISSING")
 
@@ -55,7 +58,7 @@ def get_current_user(
     except (ValueError, TypeError) as exc:
         raise UnauthorizedError("Invalid token", code="TOKEN_INVALID") from exc
 
-    return CurrentUserDto(user_id=user_id, role=role)
+    return CurrentUser(user_id=user_id, role=role)
 
 
 def get_idempotency_key(
@@ -64,5 +67,10 @@ def get_idempotency_key(
     return idempotency_key
 
 
-CurrentUserDep = Annotated[CurrentUserDto, Depends(get_current_user)]
+def get_uow() -> UnitOfWork:
+    return InMemoryUnitOfWork(default_store)
+
+
+CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
 IdempotencyKeyDep = Annotated[UUID, Depends(get_idempotency_key)]
+UowDep = Annotated[UnitOfWork, Depends(get_uow)]

@@ -4,7 +4,7 @@ import logging
 
 from src.core.config import get_settings
 from src.core.exceptions import ExternalServiceTimeoutError
-from src.web.dto.outputs import SubmissionStatus
+from src.domain.enums import SubmissionStatus
 
 logger = logging.getLogger(__name__)
 

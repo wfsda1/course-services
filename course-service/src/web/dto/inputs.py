@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, model_validator
 
-from src.web.dto.outputs import CourseStatus
+from src.domain.enums import CourseStatus
 
 
 class InputSchema(BaseModel):

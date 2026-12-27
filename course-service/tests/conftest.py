@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.config import Settings, get_settings
-from src.core.storage import storage
+from src.infrastructure.in_memory import default_store
 from src.web.app import create_app
 from src.web.lifespans import lifespan_app
 from src.web.routers import all_routers
@@ -29,9 +29,9 @@ STUDENT_TOKEN = (
 
 @pytest.fixture(autouse=True)
 def clean_storage() -> Iterator[None]:
-    storage.reset()
+    default_store.reset()
     yield
-    storage.reset()
+    default_store.reset()
 
 
 @pytest.fixture

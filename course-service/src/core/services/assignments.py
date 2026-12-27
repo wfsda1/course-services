@@ -1,7 +1,10 @@
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from src.core.exceptions import ForbiddenError
 from src.core.services.common import (
+    IdempotencyContext,
     can_view_course,
     ensure_course_manage_access,
     get_idempotent,
@@ -10,88 +13,143 @@ from src.core.services.common import (
     payload_hash,
     require_assignment,
     require_course,
+    save_idempotent,
 )
-from src.core.storage import storage
-from src.web.dto.inputs import AssignmentCreateDto, AssignmentUpdateDto
-from src.web.dto.outputs import AssignmentDto, AssignmentsDto, CurrentUserDto
+from src.domain.entities import Assignment, CurrentUser
+from src.domain.repositories import UnitOfWork
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentQuery:
+    offset: int
+    limit: int
+    sort: str
+    course_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentData:
+    course_id: UUID
+    title: str
+    deadline: datetime
+    max_attempts: int
+    description: str
 
 
 async def list_assignments(
-    user: CurrentUserDto,
-    offset: int,
-    limit: int,
-    sort: str,
-    course_id: UUID | None,
-) -> AssignmentsDto:
-    visible: list[AssignmentDto] = []
-    for item in storage.assignments.values():
-        if course_id is not None and item.course_id != course_id:
-            continue
-        course = storage.courses.get(item.course_id)
-
-        if course is not None and can_view_course(course, user):
-            visible.append(item)
-    data, pagination = paginate(visible, offset, limit, sort)
-
-    return AssignmentsDto(data=data, pagination=pagination)
+    uow: UnitOfWork,
+    user: CurrentUser,
+    query: AssignmentQuery,
+) -> tuple[list[Assignment], int]:
+    async with uow:
+        all_items = await uow.assignments.list_all()
+        visible: list[Assignment] = []
+        for item in all_items:
+            if query.course_id is not None and item.course_id != query.course_id:
+                continue
+            course = await uow.courses.get(item.course_id)
+            if course is not None and await can_view_course(uow, course, user):
+                visible.append(item)
+        return paginate(visible, query.offset, query.limit, query.sort)
 
 
 async def create_assignment(
-    user: CurrentUserDto, payload: AssignmentCreateDto, idempotency_key: UUID
-) -> AssignmentDto:
-    req_hash = payload_hash(payload.model_dump(mode="json"))
-    cache_key = (user.user_id, "POST:/api/v1/assignments", idempotency_key)
+    uow: UnitOfWork,
+    user: CurrentUser,
+    data: AssignmentData,
+    idempotency_key: UUID,
+) -> Assignment:
+    req_hash = payload_hash(
+        {
+            "course_id": str(data.course_id),
+            "title": data.title,
+            "description": data.description,
+            "max_attempts": data.max_attempts,
+            "deadline": data.deadline.isoformat(),
+        }
+    )
+    ctx = IdempotencyContext(
+        user.user_id, "POST:/api/v1/assignments", idempotency_key, req_hash
+    )
 
-    async with storage.lock:
-        course = require_course(payload.course_id)
+    async with uow:
+        course = await require_course(uow, data.course_id)
         ensure_course_manage_access(course, user)
-        cached = get_idempotent(cache_key, req_hash, AssignmentDto)
+        cached = await get_idempotent(uow, ctx, Assignment)
         if cached is not None:
             return cached
+
         now = now_utc()
-        assignment = AssignmentDto(
+        assignment = Assignment(
             id=uuid4(),
-            course_id=payload.course_id,
-            title=payload.title,
-            description=payload.description,
-            max_attempts=payload.max_attempts,
-            deadline=payload.deadline,
+            course_id=data.course_id,
+            title=data.title,
+            description=data.description,
+            max_attempts=data.max_attempts,
+            deadline=data.deadline,
             created_at=now,
             updated_at=now,
         )
-
-        storage.assignments[assignment.id] = assignment
-        storage.idempotency[cache_key] = (req_hash, assignment)
+        await uow.assignments.save(assignment)
+        await save_idempotent(uow, ctx, assignment)
+        await uow.commit()
         return assignment
 
 
-async def get_assignment(user: CurrentUserDto, assignment_id: UUID) -> AssignmentDto:
-    assignment = require_assignment(assignment_id)
-    course = require_course(assignment.course_id)
-
-    if not can_view_course(course, user):
-        raise ForbiddenError("Assignment is not accessible", code="FORBIDDEN")
-
-    return assignment
+async def get_assignment(
+    uow: UnitOfWork, user: CurrentUser, assignment_id: UUID
+) -> Assignment:
+    async with uow:
+        assignment = await require_assignment(uow, assignment_id)
+        course = await require_course(uow, assignment.course_id)
+        if not await can_view_course(uow, course, user):
+            raise ForbiddenError("Assignment is not accessible", code="FORBIDDEN")
+        return assignment
 
 
 async def patch_assignment(
-    user: CurrentUserDto, assignment_id: UUID, payload: AssignmentUpdateDto
-) -> AssignmentDto:
-    async with storage.lock:
-        assignment = require_assignment(assignment_id)
-        course = require_course(assignment.course_id)
+    uow: UnitOfWork,
+    user: CurrentUser,
+    assignment_id: UUID,
+    updates: dict[str, object],
+) -> Assignment:
+    async with uow:
+        assignment = await require_assignment(uow, assignment_id)
+        course = await require_course(uow, assignment.course_id)
         ensure_course_manage_access(course, user)
-        updates = payload.model_dump(exclude_unset=True)
-        updated = assignment.model_copy(update={**updates, "updated_at": now_utc()})
-        storage.assignments[assignment_id] = updated
-
+        title = updates.get("title")
+        description = updates.get("description")
+        max_attempts = updates.get("max_attempts")
+        deadline = updates.get("deadline")
+        updated = Assignment(
+            id=assignment.id,
+            course_id=assignment.course_id,
+            title=title if isinstance(title, str) else assignment.title,
+            description=(
+                description if isinstance(description, str) else assignment.description
+            ),
+            max_attempts=(
+                max_attempts
+                if isinstance(max_attempts, int)
+                else assignment.max_attempts
+            ),
+            deadline=(
+                deadline if isinstance(deadline, datetime) else assignment.deadline
+            ),
+            created_at=assignment.created_at,
+            updated_at=now_utc(),
+        )
+        await uow.assignments.save(updated)
+        await uow.commit()
         return updated
 
 
-async def delete_assignment(user: CurrentUserDto, assignment_id: UUID) -> None:
-    async with storage.lock:
-        assignment = require_assignment(assignment_id)
-        course = require_course(assignment.course_id)
+async def delete_assignment(
+    uow: UnitOfWork, user: CurrentUser, assignment_id: UUID
+) -> None:
+    async with uow:
+        assignment = await require_assignment(uow, assignment_id)
+        course = await require_course(uow, assignment.course_id)
         ensure_course_manage_access(course, user)
-        del storage.assignments[assignment_id]
+        await uow.assignments.delete(assignment_id)
+        await uow.commit()

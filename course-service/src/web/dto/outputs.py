@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.domain.enums import CourseStatus, SubmissionStatus, UserRole
+
 
 class OutputSchema(BaseModel):
     model_config = ConfigDict(
@@ -17,30 +19,9 @@ class ServiceInfoDto(OutputSchema):
     healthy: bool = True
 
 
-class CourseStatus(str, Enum):
-    DRAFT = "DRAFT"
-    PUBLISHED = "PUBLISHED"
-    COMPLETED = "COMPLETED"
-    ARCHIVED = "ARCHIVED"
-
-
-class SubmissionStatus(str, Enum):
-    SUBMITTED = "SUBMITTED"
-    PENDING = "PENDING"
-    PROCESSING = "PROCESSING"
-    COMPLETED = "COMPLETED"
-    FAILED = "FAILED"
-
-
 class Sort(str, Enum):
     CREATED_AT_DESC = "created_at:desc"
     CREATED_AT_ASC = "created_at:asc"
-
-
-class UserRole(str, Enum):
-    ADMIN = "admin"
-    PROFESSOR = "professor"
-    STUDENT = "student"
 
 
 class CurrentUserDto(OutputSchema):
@@ -91,15 +72,18 @@ class ErrorResponseDto(OutputSchema):
     error: ErrorDetailDto
 
 
-class AssignmentDto(OutputSchema):
+class TimestampedDto(OutputSchema):
     id: UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class AssignmentDto(TimestampedDto):
     course_id: UUID
     title: str
     description: str
-    max_attempts: int
     deadline: datetime
-    created_at: datetime
-    updated_at: datetime
+    max_attempts: int
 
 
 class AssignmentsDto(OutputSchema):
@@ -107,16 +91,13 @@ class AssignmentsDto(OutputSchema):
     pagination: PaginationDto
 
 
-class SubmissionDto(OutputSchema):
-    id: UUID
+class SubmissionDto(TimestampedDto):
     assignment_id: UUID
     student_id: int
-    repository_url: str
     status: SubmissionStatus
     attempt: int
-    auto_score: float | None = None
-    created_at: datetime
-    updated_at: datetime
+    repository_url: str
+    auto_score: float | None = Field(default=None)
 
 
 class SubmissionsDto(OutputSchema):
@@ -124,11 +105,8 @@ class SubmissionsDto(OutputSchema):
     pagination: PaginationDto
 
 
-class ReviewDto(OutputSchema):
-    id: UUID
+class ReviewDto(TimestampedDto):
     submission_id: UUID
     professor_id: int
     score: int
     comment: str
-    created_at: datetime
-    updated_at: datetime

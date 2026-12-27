@@ -21,6 +21,7 @@ class ExternalCheckerSettings(BaseSettings):
 class Settings(BaseSettings):
     app: AppSettings = AppSettings()
     checker: ExternalCheckerSettings = ExternalCheckerSettings()
+
     model_config = SettingsConfigDict(
         extra="allow",
         env_file=".env",

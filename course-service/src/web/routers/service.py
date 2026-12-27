@@ -18,4 +18,4 @@ service_router = APIRouter(
     status_code=200,
 )
 def info() -> ServiceInfoDto:
-    return get_service_info()
+    return ServiceInfoDto(**get_service_info())
