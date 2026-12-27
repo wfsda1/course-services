@@ -15,6 +15,46 @@
 - `UnitOfWork` объединяет операции с репозиториями в одну транзакцию с `commit()` и откатом при ошибке.
 - События (`submission.created`, `review.created`) пишутся в `outbox` в той же транзакции, что и основные изменения.
 
+### ER-диаграмма
+
+![ER-диаграмма](docs/er-diagram.svg)
+
+## Архитектурные решения (ADR)
+
+### ADR-001. Слоистая / чистая архитектура с абстракциями
+- **Контекст.** Сервис — HTTP API с бизнес-правилами (права ролей, лимит попыток, переходы статусов), двумя реализациями хранилища (in-memory и PostgreSQL/SQLite) и внешним сервисом автопроверки.
+- **Рассмотренные варианты.**
+  - `MVC` / `MVP` / `MVVM` — ориентированы на UI; здесь представлением выступают Pydantic DTO.
+  - Классическая `Layered` — бизнес-логика часто начинает зависеть напрямую от ORM.
+  - `Clean` / `Hexagonal` — ядро зависит только от абстракций (`abc.ABC`), адаптеры подменяемы.
+- **Решение.** Выбрана слоистая архитектура с направлением зависимостей внутрь (`domain` → `core` → `infrastructure` / `web`). Сервисы прикладной логики тестируются изолированно на `InMemoryUnitOfWork` и переиспользуются из `taskiq`-задач без HTTP-вызовов к самому себе.
+
+### ADR-002. Unit of Work, оптимистичная блокировка и Transactional Outbox
+- **Решение.** Изменения в рамках одного сценария объединяются в `async with uow:` с откатом при исключении. Ошибки БД (`StaleDataError`, `IntegrityError`) переводятся в доменный `ConflictError` (HTTP `409`). Модель `CourseModel` защищена `version_id_col`.
+- **Outbox.** События `submission.created` и `review.created` пишутся в таблицу `outbox_events` в той же транзакции, что и основная сущность. Текущий `run_dispatch_outbox` — учебный relay (логирует и помечает события опубликованными).
+
+### ADR-003. Идемпотентность и внешние интеграции
+- **Идемпотентность.** Для `POST`-операций требуется `Idempotency-Key` (UUID), результат кэшируется в `idempotency_records`; повтор с тем же ключом и другим телом даёт `409`. Входящий webhook (`event_id`) и фоновая задача (`task_event_id`) переиспользуют ту же таблицу с системными отрицательными `user_id` (`-1` и `-2`).
+- **Надёжный клиент.** Вызовы к `code-coordinator` проходят через `ResilientHttpClient` в порядке `Circuit Breaker -> Retry -> Bulkhead -> Timeout -> httpx.AsyncClient`.
+
+### ADR-004. Cache Aside, Rate Limiting и фоновые задачи
+- **Кэш.** Кэшируются `course:{id}` (TTL `300s`) и списки `courses:list:...` / `assignments:list:...` (TTL `60s`, с изоляцией по `role` и `user_id`). Инвалидация выполняется после `uow.commit()` через `SCAN` + `UNLINK`. При отказе Redis запросы деградируют в БД; права доступа для `get_course` перепроверяются и на cache hit.
+- **Rate Limiting.** Фиксированное окно в Redis (атомарный Lua-скрипт `INCR` + `EXPIRE`), fail-open при сбое Redis.
+- **Фоновые задачи.** Выбран `taskiq` (нативная поддержка `async`-функций); без `TASKS__BROKER_URL` работает `InMemoryBroker`, с Redis — `ListQueueBroker`. `SmartRetryMiddleware` повторяет только временные ошибки интеграции.
+
+### Используемые GoF- и архитектурные паттерны
+
+| Паттерн | Где используется |
+|---|---|
+| Repository + Unit of Work | `src/domain/repositories.py`, `src/infrastructure/db/uow.py`, `src/infrastructure/in_memory.py` |
+| Adapter / ACL | `HttpCodeCheckerClient`, `RedisCacheAdapter`, `RedisRateLimiter` |
+| Null Object | `NoOpCacheAdapter` (отключение кэша без ветвлений в бизнес-логике) |
+| Facade | `ResilientHttpClient` (объединяет CB, Retry, Bulkhead и Timeout) |
+| State | `CircuitBreaker` (`CLOSED` / `OPEN` / `HALF_OPEN`) и переходы `SubmissionStatus` |
+| Factory | `create_app`, `build_code_checker`, `create_broker` |
+| Singleton | `get_settings()` / `get_code_checker()` через `lru_cache` |
+| Chain of Responsibility | ASGI middleware (`rate_limit_middleware`, `request_id_middleware`) и exception handlers |
+
 ## Внешние интеграции
 
 - `code-coordinator` - внешний сервис автопроверки студенческих работ по HTTP (`POST /api/v1/checks`).
