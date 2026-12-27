@@ -49,3 +49,8 @@ coverage.xml
 
 # OS
 .DS_Store
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3

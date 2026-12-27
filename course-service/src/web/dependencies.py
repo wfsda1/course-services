@@ -5,12 +5,13 @@ import time
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Header
+from fastapi import Depends, Header, Request
 
 from src.core.exceptions import UnauthorizedError
 from src.domain.entities import CurrentUser
 from src.domain.enums import UserRole
 from src.domain.repositories import UnitOfWork
+from src.infrastructure.db.uow import SqlAlchemyUnitOfWork
 from src.infrastructure.in_memory import InMemoryUnitOfWork, default_store
 
 
@@ -67,7 +68,10 @@ def get_idempotency_key(
     return idempotency_key
 
 
-def get_uow() -> UnitOfWork:
+def get_uow(request: Request) -> UnitOfWork:
+    session_factory = getattr(request.app.state, "session_factory", None)
+    if session_factory is not None:
+        return SqlAlchemyUnitOfWork(session_factory)
     return InMemoryUnitOfWork(default_store)
 
 

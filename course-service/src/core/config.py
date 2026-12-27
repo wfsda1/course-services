@@ -17,10 +17,16 @@ class ExternalCheckerSettings(BaseSettings):
     simulated_delay_seconds: float = 0.05
 
 
+class DatabaseSettings(BaseSettings):
+    url: str = "sqlite+aiosqlite:///./course_service.db"
+    echo: bool = False
+
+
 @final
 class Settings(BaseSettings):
     app: AppSettings = AppSettings()
     checker: ExternalCheckerSettings = ExternalCheckerSettings()
+    database: DatabaseSettings = DatabaseSettings()
 
     model_config = SettingsConfigDict(
         extra="allow",

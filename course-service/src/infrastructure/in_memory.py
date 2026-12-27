@@ -71,6 +71,17 @@ class InMemoryCourseRepository(CourseRepository):
     async def list_all(self) -> list[Course]:
         return [copy.copy(c) for c in self._store.courses.values()]
 
+    async def list_with_assignments(
+        self,
+    ) -> list[tuple[Course, list[Assignment]]]:
+        by_course: dict[UUID, list[Assignment]] = {}
+        for assignment in self._store.assignments.values():
+            by_course.setdefault(assignment.course_id, []).append(copy.copy(assignment))
+        return [
+            (copy.copy(course), by_course.get(course.id, []))
+            for course in self._store.courses.values()
+        ]
+
     async def save(self, course: Course) -> None:
         self._on_write()
         self._store.courses[course.id] = copy.copy(course)

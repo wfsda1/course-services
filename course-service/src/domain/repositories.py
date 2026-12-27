@@ -20,6 +20,11 @@ class CourseRepository(ABC):
     async def list_all(self) -> list[Course]: ...
 
     @abstractmethod
+    async def list_with_assignments(
+        self,
+    ) -> list[tuple[Course, list[Assignment]]]: ...
+
+    @abstractmethod
     async def save(self, course: Course) -> None: ...
 
     @abstractmethod

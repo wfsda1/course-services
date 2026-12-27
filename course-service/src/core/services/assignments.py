@@ -42,14 +42,12 @@ async def list_assignments(
     query: AssignmentQuery,
 ) -> tuple[list[Assignment], int]:
     async with uow:
-        all_items = await uow.assignments.list_all()
         visible: list[Assignment] = []
-        for item in all_items:
-            if query.course_id is not None and item.course_id != query.course_id:
+        for course, items in await uow.courses.list_with_assignments():
+            if query.course_id is not None and course.id != query.course_id:
                 continue
-            course = await uow.courses.get(item.course_id)
-            if course is not None and await can_view_course(uow, course, user):
-                visible.append(item)
+            if await can_view_course(uow, course, user):
+                visible.extend(items)
         return paginate(visible, query.offset, query.limit, query.sort)
 
 
