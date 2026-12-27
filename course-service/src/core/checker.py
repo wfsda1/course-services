@@ -4,18 +4,21 @@ import logging
 
 from src.core.config import get_settings
 from src.core.exceptions import ExternalServiceTimeoutError
+from src.domain.clients import CodeCheckerClient
 from src.domain.enums import SubmissionStatus
 
 logger = logging.getLogger(__name__)
 
 
-class ExternalCodeChecker:
+class ExternalCodeChecker(CodeCheckerClient):
     def __init__(self, max_concurrency: int, timeout_seconds: float, delay: float):
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._timeout_seconds = timeout_seconds
         self._delay = delay
 
-    async def evaluate(self, repository_url: str) -> tuple[SubmissionStatus, float]:
+    async def evaluate(
+        self, repository_url: str
+    ) -> tuple[SubmissionStatus, float | None]:
         try:
             async with asyncio.timeout(self._timeout_seconds):
                 async with self._semaphore:

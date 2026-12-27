@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import Depends, Header, Request
 
 from src.core.exceptions import UnauthorizedError
+from src.domain.clients import CodeCheckerClient
 from src.domain.entities import CurrentUser
 from src.domain.enums import UserRole
 from src.domain.repositories import UnitOfWork
@@ -75,6 +76,14 @@ def get_uow(request: Request) -> UnitOfWork:
     return InMemoryUnitOfWork(default_store)
 
 
+def get_checker(request: Request) -> CodeCheckerClient | None:
+    checker = getattr(request.app.state, "code_checker", None)
+    if isinstance(checker, CodeCheckerClient):
+        return checker
+    return None
+
+
 CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
 IdempotencyKeyDep = Annotated[UUID, Depends(get_idempotency_key)]
 UowDep = Annotated[UnitOfWork, Depends(get_uow)]
+CheckerDep = Annotated[CodeCheckerClient | None, Depends(get_checker)]

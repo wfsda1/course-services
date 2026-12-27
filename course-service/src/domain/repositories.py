@@ -67,6 +67,9 @@ class SubmissionRepository(ABC):
     ) -> list[Submission]: ...
 
     @abstractmethod
+    async def list_by_professor(self, professor_id: int) -> list[Submission]: ...
+
+    @abstractmethod
     async def save(self, submission: Submission) -> None: ...
 
 
@@ -98,12 +101,29 @@ class IdempotencyRepository(ABC):
 
 
 class UnitOfWork(ABC):
-    courses: CourseRepository
-    assignments: AssignmentRepository
-    submissions: SubmissionRepository
-    reviews: ReviewRepository
-    outbox: OutboxRepository
-    idempotency: IdempotencyRepository
+    @property
+    @abstractmethod
+    def courses(self) -> CourseRepository: ...
+
+    @property
+    @abstractmethod
+    def assignments(self) -> AssignmentRepository: ...
+
+    @property
+    @abstractmethod
+    def submissions(self) -> SubmissionRepository: ...
+
+    @property
+    @abstractmethod
+    def reviews(self) -> ReviewRepository: ...
+
+    @property
+    @abstractmethod
+    def outbox(self) -> OutboxRepository: ...
+
+    @property
+    @abstractmethod
+    def idempotency(self) -> IdempotencyRepository: ...
 
     @abstractmethod
     async def __aenter__(self) -> "UnitOfWork": ...

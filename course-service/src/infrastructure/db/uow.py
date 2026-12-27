@@ -227,6 +227,16 @@ class SqlAlchemySubmissionRepository(SubmissionRepository):
         result = await self._session.scalars(stmt)
         return [_to_submission(row) for row in result.all()]
 
+    async def list_by_professor(self, professor_id: int) -> list[Submission]:
+        stmt = (
+            select(SubmissionModel)
+            .join(AssignmentModel, SubmissionModel.assignment_id == AssignmentModel.id)
+            .join(CourseModel, AssignmentModel.course_id == CourseModel.id)
+            .where(CourseModel.professor_id == professor_id)
+        )
+        result = await self._session.scalars(stmt)
+        return [_to_submission(row) for row in result.all()]
+
     async def save(self, submission: Submission) -> None:
         row = await self._session.get(SubmissionModel, submission.id)
         if row is None:
@@ -354,27 +364,27 @@ class SqlAlchemyUnitOfWork(UnitOfWork):
         return self._session
 
     @property
-    def courses(self) -> CourseRepository:  # type: ignore[override]
+    def courses(self) -> CourseRepository:
         return SqlAlchemyCourseRepository(self._require_session())
 
     @property
-    def assignments(self) -> AssignmentRepository:  # type: ignore[override]
+    def assignments(self) -> AssignmentRepository:
         return SqlAlchemyAssignmentRepository(self._require_session())
 
     @property
-    def submissions(self) -> SubmissionRepository:  # type: ignore[override]
+    def submissions(self) -> SubmissionRepository:
         return SqlAlchemySubmissionRepository(self._require_session())
 
     @property
-    def reviews(self) -> ReviewRepository:  # type: ignore[override]
+    def reviews(self) -> ReviewRepository:
         return SqlAlchemyReviewRepository(self._require_session())
 
     @property
-    def outbox(self) -> OutboxRepository:  # type: ignore[override]
+    def outbox(self) -> OutboxRepository:
         return SqlAlchemyOutboxRepository(self._require_session())
 
     @property
-    def idempotency(self) -> IdempotencyRepository:  # type: ignore[override]
+    def idempotency(self) -> IdempotencyRepository:
         return SqlAlchemyIdempotencyRepository(self._require_session())
 
     async def __aenter__(self) -> "SqlAlchemyUnitOfWork":

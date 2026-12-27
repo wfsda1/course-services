@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, model_validator
 
-from src.domain.enums import CourseStatus
+from src.domain.enums import CourseStatus, SubmissionStatus
 
 
 class InputSchema(BaseModel):
@@ -74,3 +74,10 @@ class ReviewUpdateDto(InputSchema):
         if not self.model_fields_set:
             raise ValueError("At least one field must be provided for update")
         return self
+
+
+class CheckerWebhookDto(InputSchema):
+    event_id: UUID
+    submission_id: UUID
+    status: SubmissionStatus
+    auto_score: float | None = Field(default=None, ge=0.0, le=100.0)

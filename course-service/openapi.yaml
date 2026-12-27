@@ -15,6 +15,8 @@ tags:
     description: Отправка и проверка решений
   - name: Reviews
     description: Финальные оценки и отзывы преподавателя
+  - name: Webhooks
+    description: Подписанные входящие уведомления от внешних сервисов
 
 components:
   schemas:
@@ -873,3 +875,60 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /api/v1/webhooks/checker:
+    post:
+      tags: [ Webhooks ]
+      summary: Уведомление от code-coordinator о результате проверки решения
+      parameters:
+        - name: X-Timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ event_id, submission_id, status ]
+              properties:
+                event_id:
+                  type: string
+                  format: uuid
+                submission_id:
+                  type: string
+                  format: uuid
+                status:
+                  type: string
+                  enum: [ SUBMITTED, PENDING, PROCESSING, COMPLETED, FAILED ]
+                auto_score:
+                  type: number
+                  minimum: 0
+                  maximum: 100
+                  nullable: true
+      responses:
+        "200":
+          description: Статус решения обновлён
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Submission"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Ошибка валидации тела запроса
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"

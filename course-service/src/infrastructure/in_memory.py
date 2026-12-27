@@ -167,6 +167,19 @@ class InMemorySubmissionRepository(SubmissionRepository):
             if s.student_id == student_id and s.assignment_id == assignment_id
         ]
 
+    async def list_by_professor(self, professor_id: int) -> list[Submission]:
+        course_ids = {
+            c.id for c in self._store.courses.values() if c.professor_id == professor_id
+        }
+        assignment_ids = {
+            a.id for a in self._store.assignments.values() if a.course_id in course_ids
+        }
+        return [
+            copy.copy(s)
+            for s in self._store.submissions.values()
+            if s.assignment_id in assignment_ids
+        ]
+
     async def save(self, submission: Submission) -> None:
         self._on_write()
         self._store.submissions[submission.id] = copy.copy(submission)
@@ -239,27 +252,27 @@ class InMemoryUnitOfWork(UnitOfWork):
         self._committed = False
 
     @property
-    def courses(self) -> CourseRepository:  # type: ignore[override]
+    def courses(self) -> CourseRepository:
         return InMemoryCourseRepository(self._store, self._ensure_snapshot)
 
     @property
-    def assignments(self) -> AssignmentRepository:  # type: ignore[override]
+    def assignments(self) -> AssignmentRepository:
         return InMemoryAssignmentRepository(self._store, self._ensure_snapshot)
 
     @property
-    def submissions(self) -> SubmissionRepository:  # type: ignore[override]
+    def submissions(self) -> SubmissionRepository:
         return InMemorySubmissionRepository(self._store, self._ensure_snapshot)
 
     @property
-    def reviews(self) -> ReviewRepository:  # type: ignore[override]
+    def reviews(self) -> ReviewRepository:
         return InMemoryReviewRepository(self._store, self._ensure_snapshot)
 
     @property
-    def outbox(self) -> OutboxRepository:  # type: ignore[override]
+    def outbox(self) -> OutboxRepository:
         return InMemoryOutboxRepository(self._store, self._ensure_snapshot)
 
     @property
-    def idempotency(self) -> IdempotencyRepository:  # type: ignore[override]
+    def idempotency(self) -> IdempotencyRepository:
         return InMemoryIdempotencyRepository(self._store, self._ensure_snapshot)
 
     def _ensure_snapshot(self) -> None:

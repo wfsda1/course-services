@@ -7,7 +7,12 @@ from src.core.services import reviews as reviews_service
 from src.core.services import submissions as submissions_service
 from src.core.services.reviews import ReviewData
 from src.core.services.submissions import SubmissionData
-from src.web.dependencies import CurrentUserDep, IdempotencyKeyDep, UowDep
+from src.web.dependencies import (
+    CheckerDep,
+    CurrentUserDep,
+    IdempotencyKeyDep,
+    UowDep,
+)
 from src.web.dto.inputs import ReviewCreateDto, ReviewUpdateDto, SubmissionCreateDto
 from src.web.dto.outputs import (
     PaginationDto,
@@ -43,12 +48,14 @@ async def create_submission(
     user: CurrentUserDep,
     uow: UowDep,
     idempotency_key: IdempotencyKeyDep,
+    checker: CheckerDep,
 ) -> SubmissionDto:
     submission = await submissions_service.create_submission(
         uow,
         user,
         SubmissionData(payload.assignment_id, str(payload.repository_url)),
         idempotency_key,
+        checker=checker,
     )
     return SubmissionDto.model_validate(submission)
 

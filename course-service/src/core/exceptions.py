@@ -33,6 +33,11 @@ class ConflictError(AppError):
     code = "CONFLICT"
 
 
+class ExternalServiceUnavailableError(AppError):
+    status_code = 503
+    code = "EXTERNAL_SERVICE_UNAVAILABLE"
+
+
 class ExternalServiceTimeoutError(AppError):
     status_code = 504
     code = "EXTERNAL_SERVICE_TIMEOUT"
